@@ -108,10 +108,14 @@ function render() {
 
 // ---- Preview mode: the whole flow on one page, for showing the idea ----
 // Inside Telegram the bot does login, payment and orders, so none of this runs there.
-const live = inTelegram || encoded !== null;
+const params = new URLSearchParams(location.search);
+const view = params.get("view");
+const live = view !== null;  // opened from the bot
+const send = data => inTelegram ? tg.sendData(JSON.stringify(data)) : alert("Open this from the Telegram bot.");
 const DEMO_CODE = "canteen123";
-const catalogue = menu.slice();
-const today = new Set(catalogue.map(d => d.id));
+const catalogue = view === "login" ? [] : menu.slice();
+const ids = name => (params.get(name) || "").split(",").filter(Boolean);
+const today = new Set(live ? ids("on") : catalogue.map(d => d.id));
 const orders = [];
 let student = "";
 
@@ -144,7 +148,7 @@ const logout = () => button("Log out", loginScreen, "big plain");
 
 function loginScreen() {
   for (const id in cart) delete cart[id];
-  page("Canteen Order", "Demo preview. Log in as:",
+  page("Canteen Order", live ? "Log in as:" : "Demo preview. Log in as:",
     button("🎓 Student", studentLogin), button("👩‍🍳 Canteen member", staffLogin));
 }
 
@@ -154,6 +158,7 @@ function studentLogin() {
   page("Student login", "Enter your student ID.", id, error, button("Log in", () => {
     const value = id.value.trim();
     if (!/^[A-Za-z0-9-]{3,20}$/.test(value)) { error.textContent = "That doesn't look like a student ID."; return; }
+    if (live) return send({action: "login", role: "student", value});
     student = value;
     studentMenu();
   }), button("Back", loginScreen, "big plain"));
@@ -162,7 +167,8 @@ function studentLogin() {
 function staffLogin() {
   const code = field("Staff code", "password");
   const error = el("p", "", "");
-  page("Canteen member login", "Demo code: " + DEMO_CODE, code, error, button("Log in", () => {
+  page("Canteen member login", live ? "Enter the staff code." : "Demo code: " + DEMO_CODE, code, error, button("Log in", () => {
+    if (live) return send({action: "login", role: "staff", value: code.value});
     if (code.value !== DEMO_CODE) { error.textContent = "Wrong code."; return; }
     staffScreen();
   }), button("Back", loginScreen, "big plain"));
@@ -173,7 +179,7 @@ function studentMenu() {
   for (const id in cart) if (!today.has(id)) delete cart[id];
   const mine = orders.filter(o => o.student === student).map(o =>
     el("div", "card", "Pickup number " + o.number + " · " + (o.ready ? "Ready, come and pick it up 🔔" : "Being prepared")));
-  page("Today's menu", "Order and pay now, skip the queue.", ...mine, logout());
+  page("Today's menu", "Order and pay now, skip the queue.", ...mine, ...(live ? [] : [logout()]));
   render();
 }
 
@@ -183,10 +189,11 @@ function payScreen() {
   const text = lines.map(l => l.qty + " × " + l.name + " = " + money(l.qty * l.price)).join("\n");
   page("Payment", "Demo only. No real money is taken.", el("div", "card", text),
     button("✅ Pay " + money(total) + " (demo)", () => {
+      if (live) return send({items: cart});
       orders.push({number: orders.length + 1, student, text, ready: false});
       for (const id in cart) delete cart[id];
       studentMenu();
-    }), button("Back", studentMenu, "big plain"));
+    }), button("Back", live ? liveMenu : studentMenu, "big plain"));
 }
 
 function staffScreen() {
@@ -202,16 +209,30 @@ function staffScreen() {
       : button("🔔 Ready for pickup", () => { o.ready = true; staffScreen(); }));
     return card;
   });
+  if (live) {
+    const pickAll = list => { today.clear(); list.forEach(id => today.add(id)); staffScreen(); };
+    page("Canteen", "Tap the dishes available today, then save.",
+      button("💾 Save today's menu", () => send({action: "menu", items: [...today]})),
+      ...(ids("last").length ? [button("🔁 Same as last time", () => pickAll(ids("last")), "big plain")] : []),
+      button("🗑 Clear", () => pickAll([]), "big plain"), ...dishes);
+    return;
+  }
   page("Canteen", "Tap the dishes available today.", ...dishes, el("h1", "", "Paid orders"),
     ...(list.length ? list : [el("p", "", "No orders yet.")]), logout());
 }
 
+function liveMenu() {
+  page("Today's menu", "Order and pay now, skip the queue.");
+  render();
+}
+
 $("pay").onclick = () => {
-  if (!live) payScreen();
-  else if (inTelegram) tg.sendData(JSON.stringify({items: cart}));
-  else alert("Open this page from the Telegram bot to order.");
+  if (!live || params.get("demo")) payScreen();
+  else send({items: cart});
 };
-if (live) render(); else loginScreen();
+if (view === "student") liveMenu();
+else if (view === "staff") staffScreen();
+else loginScreen();
 </script>
 </body>
 </html>
