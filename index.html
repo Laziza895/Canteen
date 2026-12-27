@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canteen Order</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { --bg: var(--tg-theme-bg-color, #f4f5f7); --card: var(--tg-theme-secondary-bg-color, #fff);
+          --text: var(--tg-theme-text-color, #17191c); --hint: var(--tg-theme-hint-color, #737a84);
+          --accent: var(--tg-theme-button-color, #1f8a5b); --on: var(--tg-theme-button-text-color, #fff); }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px 16px 100px; background: var(--bg); color: var(--text);
+         font: 16px system-ui, sans-serif; max-width: 480px; margin-inline: auto; }
+  h1 { font-size: 22px; margin: 4px 0; }
+  p { color: var(--hint); margin: 0 0 16px; }
+  .dish { display: flex; align-items: center; gap: 12px; background: var(--card);
+          border-radius: 14px; padding: 12px; margin-bottom: 10px; }
+  .emoji { font-size: 34px; }
+  .info { flex: 1; }
+  .price { color: var(--hint); font-size: 14px; }
+  button { border: 0; border-radius: 10px; background: var(--accent); color: var(--on);
+           font: inherit; font-weight: 600; min-width: 36px; height: 36px; cursor: pointer; }
+  .qty { display: inline-block; width: 28px; text-align: center; }
+  #pay { position: fixed; left: 16px; right: 16px; bottom: 16px; height: 52px;
+         max-width: 448px; margin-inline: auto; }
+  input { width: 100%; height: 48px; border-radius: 10px; border: 1px solid var(--hint); background: var(--card);
+          color: var(--text); font: inherit; padding: 0 12px; margin-bottom: 10px; }
+  .big { width: 100%; height: 52px; margin-bottom: 10px; }
+  .plain { background: transparent; color: var(--accent); }
+  .card { background: var(--card); border-radius: 14px; padding: 12px; margin-bottom: 10px; white-space: pre-line; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <h1 id="title">Today's menu</h1>
+  <p id="sub">Order and pay now, skip the queue.</p>
+  <div id="screen"></div>
+  <div id="menu"></div>
+  <button id="pay" hidden></button>
+
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+const inTelegram = tg && tg.platform !== "unknown";
+if (inTelegram) { tg.ready(); tg.expand(); }
+
+// Sample menu, only used when the page is opened outside the bot
+let menu = [
+  {id:"plov", name:"Plov", price:28000, emoji:"🍛"},
+  {id:"lagman", name:"Lagman", price:25000, emoji:"🍜"},
+  {id:"somsa", name:"Somsa", price:8000, emoji:"🥟"},
+  {id:"salad", name:"Achichuk salad", price:9000, emoji:"🥗"},
+  {id:"tea", name:"Tea", price:3000, emoji:"🍵"},
+  {id:"compot", name:"Compote", price:5000, emoji:"🥤"}
+];
+
+// The bot puts today's real menu into the link
+const encoded = new URLSearchParams(location.search).get("m");
+if (encoded) {
+  const bytes = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
+  menu = JSON.parse(new TextDecoder().decode(Uint8Array.from(bytes, c => c.charCodeAt(0))));
+}
+
+const cart = {};
+const money = n => n.toLocaleString("ru-RU") + " so'm";
+
+function change(id, step) {
+  cart[id] = Math.min(10, Math.max(0, (cart[id] || 0) + step));
+  if (!cart[id]) delete cart[id];
+  render();
+}
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.textContent = text;
+  return node;
+}
+
+function render() {
+  const list = document.getElementById("menu");
+  list.replaceChildren();
+  if (!menu.length) list.append(el("p", "", "Nothing available right now."));
+  let total = 0;
+  for (const d of menu) {
+    const qty = cart[d.id] || 0;
+    total += qty * d.price;
+    const row = el("div", "dish", "");
+    const info = el("div", "info", "");
+    info.append(el("div", "", d.name), el("div", "price", money(d.price)));
+    const plus = el("button", "", "+");
+    plus.onclick = () => change(d.id, 1);
+    plus.setAttribute("aria-label", "Add " + d.name);
+    row.append(el("span", "emoji", d.emoji), info);
+    if (qty) {
+      const minus = el("button", "", "−");
+      minus.onclick = () => change(d.id, -1);
+      minus.setAttribute("aria-label", "Remove " + d.name);
+      row.append(minus, el("span", "qty", qty));
+    }
+    row.append(plus);
+    list.append(row);
+  }
+  const pay = document.getElementById("pay");
+  pay.hidden = !total;
+  pay.textContent = "Order · " + money(total);
+}
+
+// ---- Preview mode: the whole flow on one page, for showing the idea ----
+// Inside Telegram the bot does login, payment and orders, so none of this runs there.
+const live = inTelegram || encoded !== null;
+const DEMO_CODE = "canteen123";
+const catalogue = menu.slice();
+const today = new Set(catalogue.map(d => d.id));
+const orders = [];
+let student = "";
+
+const $ = id => document.getElementById(id);
+
+function page(title, sub, ...nodes) {
+  $("title").textContent = title;
+  $("sub").textContent = sub;
+  $("screen").replaceChildren(...nodes);
+  $("menu").replaceChildren();
+  $("pay").hidden = true;
+  scrollTo(0, 0);
+}
+
+function button(text, action, cls = "big") {
+  const b = el("button", cls, text);
+  b.onclick = action;
+  return b;
+}
+
+function field(placeholder, type = "text") {
+  const input = document.createElement("input");
+  input.type = type;
+  input.placeholder = placeholder;
+  input.setAttribute("aria-label", placeholder);
+  return input;
+}
+
+const logout = () => button("Log out", loginScreen, "big plain");
+
+function loginScreen() {
+  for (const id in cart) delete cart[id];
+  page("Canteen Order", "Demo preview. Log in as:",
+    button("🎓 Student", studentLogin), button("👩‍🍳 Canteen member", staffLogin));
+}
+
+function studentLogin() {
+  const id = field("Student ID, for example U12345");
+  const error = el("p", "", "");
+  page("Student login", "Enter your student ID.", id, error, button("Log in", () => {
+    const value = id.value.trim();
+    if (!/^[A-Za-z0-9-]{3,20}$/.test(value)) { error.textContent = "That doesn't look like a student ID."; return; }
+    student = value;
+    studentMenu();
+  }), button("Back", loginScreen, "big plain"));
+}
+
+function staffLogin() {
+  const code = field("Staff code", "password");
+  const error = el("p", "", "");
+  page("Canteen member login", "Demo code: " + DEMO_CODE, code, error, button("Log in", () => {
+    if (code.value !== DEMO_CODE) { error.textContent = "Wrong code."; return; }
+    staffScreen();
+  }), button("Back", loginScreen, "big plain"));
+}
+
+function studentMenu() {
+  menu = catalogue.filter(d => today.has(d.id));
+  for (const id in cart) if (!today.has(id)) delete cart[id];
+  const mine = orders.filter(o => o.student === student).map(o =>
+    el("div", "card", "Pickup number " + o.number + " · " + (o.ready ? "Ready, come and pick it up 🔔" : "Being prepared")));
+  page("Today's menu", "Order and pay now, skip the queue.", ...mine, logout());
+  render();
+}
+
+function payScreen() {
+  const lines = catalogue.filter(d => cart[d.id]).map(d => ({...d, qty: cart[d.id]}));
+  const total = lines.reduce((sum, l) => sum + l.qty * l.price, 0);
+  const text = lines.map(l => l.qty + " × " + l.name + " = " + money(l.qty * l.price)).join("\n");
+  page("Payment", "Demo only. No real money is taken.", el("div", "card", text),
+    button("✅ Pay " + money(total) + " (demo)", () => {
+      orders.push({number: orders.length + 1, student, text, ready: false});
+      for (const id in cart) delete cart[id];
+      studentMenu();
+    }), button("Back", studentMenu, "big plain"));
+}
+
+function staffScreen() {
+  const dishes = catalogue.map(d => button((today.has(d.id) ? "✅ " : "▫️ ") + d.name, () => {
+    today.has(d.id) ? today.delete(d.id) : today.add(d.id);
+    const y = scrollY;
+    staffScreen();
+    scrollTo(0, y);
+  }, "big" + (today.has(d.id) ? "" : " plain")));
+  const list = orders.map(o => {
+    const card = el("div", "card", "Order " + o.number + " · ID " + o.student + "\n" + o.text);
+    card.append(document.createElement("br"), o.ready ? "Student notified ✔"
+      : button("🔔 Ready for pickup", () => { o.ready = true; staffScreen(); }));
+    return card;
+  });
+  page("Canteen", "Tap the dishes available today.", ...dishes, el("h1", "", "Paid orders"),
+    ...(list.length ? list : [el("p", "", "No orders yet.")]), logout());
+}
+
+$("pay").onclick = () => {
+  if (!live) payScreen();
+  else if (inTelegram) tg.sendData(JSON.stringify({items: cart}));
+  else alert("Open this page from the Telegram bot to order.");
+};
+if (live) render(); else loginScreen();
+</script>
+</body>
+</html>
